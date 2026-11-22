@@ -2,6 +2,7 @@
 24-hour quest cycle running and sends [SYSTEM] notifications."""
 import datetime
 import os
+import threading
 import time
 
 from engine import Game, hours_text, week_id
@@ -45,7 +46,8 @@ def pending_lines(g, now):
     return lines
 
 
-def step(g, folder, state, notify, now, unlocked):
+def step(g, folder, state, notify, now, unlocked, alert=None):
+    alert = alert or (lambda title, text, buttons=None: notify(title, text))  # alert = notification + pop-up window
     if app_is_open(folder, now):
         state["was_unlocked"] = unlocked if unlocked is not None else True
         return
@@ -58,19 +60,32 @@ def step(g, folder, state, notify, now, unlocked):
         g.arrived = False
         g.d["unseen_arrival"] = True
         g.save()
-        notify("[SYSTEM] Quest Arrived", "Daily Quest: %s.\nComplete it within 24 hours or face the Penalty Zone."
-               % g.quest_names())
+        alert("[SYSTEM] Quest Arrived", "Daily Quest: %s.\nComplete it within 24 hours or face the Penalty Zone."
+              % g.quest_names())
     left = g.warning_due(now)
     if left is not None:
-        notify("[SYSTEM] Warning: %s left" % hours_text(left), "Unfinished: %s" % g.unfinished_text())
+        alert("[SYSTEM] Warning: %s left" % hours_text(left), "Unfinished: %s" % g.unfinished_text())
     for t in g.due_todos(now):
         notify("[SYSTEM] Reminder", t["text"])
     for m in g.emergency_tick(now):
-        notify("[SYSTEM] EMERGENCY QUEST" if m.startswith("EMERGENCY QUEST:") else "[SYSTEM] Emergency Failed", m)
+        if m.startswith("EMERGENCY QUEST:"):
+            def done():  # the "I DID IT" button of the pop-up window
+                g.reload()
+                msgs = g.finish_emergency()
+                if msgs:
+                    notify("[SYSTEM] Emergency cleared", msgs[0])
+            alert("[SYSTEM] EMERGENCY QUEST", m, (("I DID IT", done), ("LATER", None)))
+        else:
+            notify("[SYSTEM] Emergency Failed", m)
     f = g.d.get("focus")
     if f and now >= f["end"] and state.get("focus_sent") != f["start"]:
         state["focus_sent"] = f["start"]
-        notify("[SYSTEM] Focus complete", "%d minutes done. Open the app to claim your time." % f["minutes"])
+        try:
+            import notifier
+            notifier.clear_timer()  # the ongoing countdown notification
+        except Exception:
+            pass
+        alert("[SYSTEM] Focus complete", "%d minutes done. Open the app to claim your time." % f["minutes"])
     today = datetime.date.today()
     if g.report_due(today) and time.localtime(now).tm_hour >= 18 and state.get("report_sent") != week_id(today):
         state["report_sent"] = week_id(today)
@@ -104,6 +119,24 @@ def main():
             except Exception:
                 pass
     g = Game(os.path.join(folder, "system.json"), write=False)
+    lock = threading.Lock()
+
+    def alert(title, text, buttons=None):
+        """A notification, plus a system-style window over other apps when that is allowed."""
+        notify(title, text)
+        try:
+            if g.d.get("popup_alerts", True):
+                import overlay
+                if overlay.can_draw():
+                    wrapped = []
+                    for label, cb in (buttons or (("OK", None),)):
+                        def run(cb=cb):
+                            with lock:  # the button runs on the phone's UI thread
+                                cb()
+                        wrapped.append((label, run if cb else None))
+                    overlay.show(title, text, tuple(wrapped))
+        except Exception:
+            pass
     state = {}
     runs = None
     try:  # GPS run tracking lives here so it keeps going with the screen off
@@ -122,7 +155,8 @@ def main():
         if now - last_step >= POLL:
             last_step = now
             try:
-                step(g, folder, state, notify, now, screen_unlocked())
+                with lock:
+                    step(g, folder, state, notify, now, screen_unlocked(), alert)
             except Exception:
                 pass
         time.sleep(1)

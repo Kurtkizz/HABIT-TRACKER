@@ -6,7 +6,7 @@ import shutil
 import sys
 import time
 
-UPDATE_FILES = ["app_main.py", "engine.py", "service_main.py", "notifier.py", "reps.py", "camera_pose.py", "runtrack.py"]
+UPDATE_FILES = ["app_main.py", "engine.py", "service_main.py", "notifier.py", "reps.py", "camera_pose.py", "runtrack.py", "overlay.py"]
 REPO_RAW = os.environ.get(
     "SOLO_REPO_RAW", "https://raw.githubusercontent.com/Kurtkizz/HABIT-TRACKER/main/SoloSystem/SoloSystem/")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +24,15 @@ def log(msg):
     try:
         with open(os.path.join(base_dir(), "update.log"), "a") as f:
             f.write("%s  %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+def note(text):
+    """Leaves a message for the app: the downloaded update could not start (shown at the next start)."""
+    try:
+        with open(os.path.join(base_dir(), "update_error.txt"), "w") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + text)
     except Exception:
         pass
 
@@ -50,7 +59,7 @@ def discard(reason=""):
 
 
 def _purge():
-    for m in ("app_main", "engine", "service_main", "notifier", "reps", "camera_pose", "runtrack"):
+    for m in ("app_main", "engine", "service_main", "notifier", "reps", "camera_pose", "runtrack", "overlay"):
         sys.modules.pop(m, None)
 
 
@@ -90,6 +99,7 @@ def boot():
     live = _live_ok(["app_main.py", "engine.py"])
     flag = os.path.join(d, "booting")
     if live and os.path.exists(flag):
+        note("The last start with the downloaded update never finished (it crashed, or the app was closed while starting).")
         discard("last start with live code never finished")
         live = False
     if live:
@@ -106,6 +116,7 @@ def boot():
         log("live code crashed:\n" + traceback.format_exc())
         if not os.path.exists(flag):  # it had started fine: a bug while using it, keep the live code
             raise
+        note(traceback.format_exc())
         discard()  # it never got going: go back to the code built into the app
         _purge()
         import app_main

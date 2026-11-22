@@ -333,7 +333,7 @@ class Game:
             "best_streak": 0, "counts": {"habits": 0, "quests": 0, "deaths": 0},
             "rest_days": [], "rest_cycle": False, "last_rest": "", "wtemplates": [dict(w) for w in DEFAULT_WEEKLY],
             "wquests": [], "week_id": "", "emg_on": True, "emergency": None, "emg_plan": {}, "focus": None,
-            "last_report": "", "theme": "System", "unlock_themes": False, "sound": True,
+            "last_report": "", "theme": "System", "unlock_themes": False, "sound": True, "popup_alerts": True,
         }
 
     def load(self, save=True):
