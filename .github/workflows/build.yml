@@ -30,7 +30,7 @@ jobs:
             echo "| File | Status |"
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for f in main.py app_main.py engine.py loader.py updater.py service.py service_main.py notifier.py reps.py camera_pose.py runtrack.py p4a_widget_hook.py buildozer.spec icon.png presplash.png; do
+          for f in main.py app_main.py engine.py loader.py updater.py service.py service_main.py notifier.py reps.py camera_pose.py runtrack.py overlay.py p4a_widget_hook.py buildozer.spec icon.png presplash.png; do
             if [ -f "$f" ]; then
               echo "OK       $f ($(wc -c < "$f") bytes)"
               echo "| $f | OK ($(wc -c < "$f") bytes) |" >> "$GITHUB_STEP_SUMMARY"
