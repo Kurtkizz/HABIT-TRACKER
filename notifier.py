@@ -106,6 +106,44 @@ def push_widget(text):
     autoclass("org.hunter.solosystem.StatusWidget").push(ctx, autoclass("java.lang.String")(text))
 
 
+TIMER_ID = 7001
+
+
+def show_timer(title, text, end_ts):
+    """An ongoing notification that counts down to end_ts by itself (the system updates it, even if the app is closed)."""
+    from jnius import autoclass
+    ctx = _context()
+    nm = _manager(ctx)
+    sdk = autoclass("android.os.Build$VERSION").SDK_INT
+    String = autoclass("java.lang.String")
+    Builder = autoclass("android.app.Notification$Builder")
+    if sdk >= 26:
+        low = autoclass("android.app.NotificationManager").IMPORTANCE_LOW
+        nm.createNotificationChannel(autoclass("android.app.NotificationChannel")("focus_timer", String("Focus timer"), low))
+        b = Builder(ctx, "focus_timer")
+    else:
+        b = Builder(ctx)
+    b.setSmallIcon(autoclass("android.R$drawable").ic_dialog_info)
+    b.setContentTitle(String(title))
+    b.setContentText(String(text))
+    b.setOngoing(True)
+    b.setOnlyAlertOnce(True)
+    b.setShowWhen(True)
+    b.setWhen(int(end_ts * 1000))
+    if sdk >= 24:
+        b.setUsesChronometer(True)
+        b.setChronometerCountDown(True)
+    intent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName())
+    if intent is not None:
+        pi = autoclass("android.app.PendingIntent")
+        b.setContentIntent(pi.getActivity(ctx, 0, intent, pi.FLAG_UPDATE_CURRENT | (pi.FLAG_IMMUTABLE if sdk >= 23 else 0)))
+    nm.notify(TIMER_ID, b.build())
+
+
+def clear_timer():
+    _manager(_context()).cancel(TIMER_ID)
+
+
 def open_settings():
     from jnius import autoclass
     ctx = _context()

@@ -1,3 +1,4 @@
+import hashlib
 import math
 import os
 import struct
@@ -25,7 +26,7 @@ from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import FadeTransition, Screen
 from kivy.uix.textinput import TextInput
 
-from engine import Game, attr_tier, tier_points, DAY_NAMES, parse_days, week_id, mastery_rank, due_from, hours_text, today_str, tomorrow_str, CATS, norm_cat, SHOP, TITLES, hp_max, rank_for, exp_needed, log_line, days_text, habits_to_text, text_to_habits, quests_to_text, text_to_quests
+from engine import Game, ASSESS, attr_tier, tier_points, DAY_NAMES, parse_days, week_id, mastery_rank, due_from, hours_text, today_str, tomorrow_str, CATS, norm_cat, SHOP, TITLES, hp_max, rank_for, exp_needed, log_line, days_text, habits_to_text, text_to_habits, quests_to_text, text_to_quests
 
 import loader
 import updater
@@ -58,6 +59,18 @@ T = {k: tuple(v) for k, v in THEMES["System"].items()}  # the colours the Python
 SFX = {"ding": [(880, .09), (1320, .15)], "quest": [(660, .09), (880, .09), (1320, .22)],
        "level": [(523, .1), (659, .1), (784, .1), (1047, .35)], "bad": [(220, .18), (165, .3)],
        "alarm": [(990, .12), (0, .05), (990, .12), (0, .05), (990, .22)], "chime": [(784, .18), (988, .18), (1175, .4)]}
+
+
+def explain_update_error(e):
+    t = str(e)
+    low = t.lower()
+    if "404" in t:
+        return t + "\nA file is missing from your GitHub repo (or the repo is private).\nUpload every file from the newest zip into SoloSystem/SoloSystem on the main branch."
+    if "certificate" in low or "ssl" in low:
+        return t + "\nThe phone could not verify GitHub's certificate. Check the phone's date and time."
+    if any(w in low for w in ("timed out", "network", "name or service", "unreachable", "urlopen", "temporary failure")):
+        return t + "\nNo internet connection, or GitHub could not be reached."
+    return t
 
 
 def make_wav(path, notes, vol=0.45, rate=22050):
@@ -652,6 +665,11 @@ KV = """
                 height: dp(48)
                 on_release: app.test_notification()
             SB:
+                text: 'UPDATE DETAILS'
+                size_hint_y: None
+                height: dp(48)
+                on_release: app.update_details()
+            SB:
                 text: 'CHECK FOR UPDATES'
                 size_hint_y: None
                 height: dp(48)
@@ -675,6 +693,24 @@ BoxLayout:
         Rectangle:
             pos: self.pos
             size: self.size
+    SB:
+        text: app.emg_text
+        size_hint_y: None
+        height: dp(34) if app.emg_text else 0
+        opacity: 1 if app.emg_text else 0
+        disabled: not app.emg_text
+        background_color: 0.5, 0.08, 0.08, 1
+        font_size: '13sp'
+        on_release: sm.current = 'quests'
+    SB:
+        text: app.focus_text
+        size_hint_y: None
+        height: dp(34) if app.focus_text else 0
+        opacity: 1 if app.focus_text else 0
+        disabled: not app.focus_text
+        background_color: 0.05, 0.3, 0.2, 1
+        font_size: '13sp'
+        on_release: app.open_focus_timer()
     ScreenManager:
         id: sm
         StatusScreen:
@@ -790,6 +826,8 @@ class SoloSystemApp(App):
     gold_text = StringProperty("")
     page_title = StringProperty("")
     page_add_text = StringProperty("")
+    focus_text = StringProperty("")
+    emg_text = StringProperty("")
     update_text = StringProperty("")
     acc = ListProperty([0.25, 0.85, 1, 1])
     txt = ListProperty([0.6, 0.95, 1, 1])
@@ -813,9 +851,12 @@ class SoloSystemApp(App):
         Clock.schedule_once(lambda dt: self.check_cycle(), 0.5)
         Clock.schedule_once(lambda dt: loader.confirm(), 2)
         Clock.schedule_once(lambda dt: self.check_active_run(), 3)
+        Clock.schedule_once(lambda dt: self.check_update_crash(), 4)
         Clock.schedule_once(lambda dt: self.check_updates(auto=True), 4)
         Clock.schedule_interval(lambda dt: self.update_timer(), 1)
         Clock.schedule_interval(lambda dt: self.check_cycle(), 30)
+        Clock.schedule_interval(self.banner_tick, 1)
+        Clock.schedule_once(lambda dt: self.timer_notification(bool(self.g.d.get("focus"))), 5)
         return self.root_widget
 
     def on_start(self):
@@ -879,13 +920,14 @@ class SoloSystemApp(App):
     def camera_check(self):
         try:
             import camera_pose
-            lines = camera_pose.diagnose()
+            lines = camera_pose.diagnose() if hasattr(camera_pose, "diagnose") else [
+                "camera_pose.py is an OLD copy (it has no 'diagnose').", "Upload the newest camera_pose.py to GitHub, then press CHECK FOR UPDATES."]
             try:
                 lines.append("CAMERA permission: " + {True: "granted", False: "NOT granted", None: "unknown"}[notifier.has_permission("android.permission.CAMERA")])
             except Exception:
                 pass
         except ImportError:
-            lines = ["camera_pose.py: MISSING - upload the Build 1.9 files to GitHub, build, and install the APK"]
+            lines = ["camera_pose.py: MISSING - upload the newest files to GitHub, build, and install the APK"]
         lines.append("reps.py: " + ("found" if reps is not None else "MISSING"))
         lines.append("runtrack.py: " + ("found" if runtrack is not None else "MISSING"))
         self.popup("[ CAMERA CHECK ]", "\n".join(lines))
@@ -926,8 +968,10 @@ class SoloSystemApp(App):
         def work():
             try:
                 msg, changed = updater.check()
+                if not changed:
+                    msg += "\nYour app already has the same files as your GitHub repo.\nIf you expected something new, upload the newest files to SoloSystem/SoloSystem (main branch)."
             except Exception as e:
-                msg, changed = "Update check failed: %s" % e, False
+                msg, changed = "Update check failed: %s" % explain_update_error(e), False
             Clock.schedule_once(lambda dt: self.update_done(msg, changed, auto), 0)
         threading.Thread(target=work, daemon=True).start()
 
@@ -935,6 +979,53 @@ class SoloSystemApp(App):
         self.update_text = msg
         if changed or not auto:
             self.popup("[ UPDATE ]", msg)
+
+    def check_update_crash(self):
+        """If the last downloaded update could not start, the loader went back to the built-in code and left a note."""
+        path = os.path.join(loader.base_dir(), "update_error.txt")
+        try:
+            with open(path) as f:
+                text = f.read()
+            os.remove(path)
+        except Exception:
+            return
+        try:
+            with open(os.path.join(self.user_data_dir, "last_error.txt"), "w") as f:
+                f.write("UPDATE COULD NOT START\n" + text)
+        except Exception:
+            pass
+        lines = [l for l in text.strip().splitlines() if l.strip()]
+        self.popup("[ UPDATE ]", "The downloaded update could not start, so the app went back to the built-in version:\n[b]%s[/b]\n\nADMIN > VIEW LAST ERROR shows the details. Send them to me." %
+                   escape_markup(lines[-1][:200] if lines else "unknown error"), (1, 0.3, 0.3, 1))
+
+    def update_details(self):
+        """Compares every live-updatable file with the copy on GitHub and shows the result."""
+        self.update_text = "Comparing with GitHub..."
+
+        def work():
+            lines = ["Running code: " + ("LIVE (downloaded from GitHub)" if loader.is_live() else "BUILT-IN (inside the APK)")]
+            for name in loader.UPDATE_FILES:
+                try:
+                    src = updater.fetch(name)
+                    mine = updater.current_source(name)
+                    lines.append("%s\n    GitHub %s | your app %s  ->  %s" % (
+                        name, hashlib.sha1(src.encode("utf-8")).hexdigest()[:7], hashlib.sha1(mine.encode("utf-8")).hexdigest()[:7] if mine else "none",
+                        "same" if src == mine else "DIFFERENT (press CHECK FOR UPDATES)"))
+                except Exception as e:
+                    lines.append("%s\n    %s" % (name, "NOT FOUND on GitHub - upload it" if "404" in str(e) else explain_update_error(e).splitlines()[0]))
+            text = "\n".join(lines)
+            Clock.schedule_once(lambda dt: self.show_update_details(text), 0)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_update_details(self, text):
+        self.update_text = "Details ready."
+
+        def copy(v):
+            Clipboard.copy(text)
+            self.popup("[ UPDATE ]", "Copied!")
+            return False
+        self.dialog("[ UPDATE DETAILS ]", "Your app compared with your GitHub repo:", [("COPY", copy), ("CLOSE", lambda v: None)],
+                    hint="", text_in=text, readonly=True, multiline=True, height=dp(280), size=(0.95, 0.88))
 
     def admin_revert(self):
         loader.discard()
@@ -1025,6 +1116,7 @@ class SoloSystemApp(App):
         self.popup("[ ADMIN ]", "All themes are now %s (for testing)." % ("UNLOCKED" if self.g.d["unlock_themes"] else "tied to your rank again"))
 
     _report_week = ""
+    _assess_shown = False
 
     def vibrate(self, ms=400):
         try:
@@ -1067,7 +1159,7 @@ class SoloSystemApp(App):
             "[color=%s]%s Attributes[/color]\n[size=28sp][b]%d[/b][/size]   (%d%%)\n[size=12sp]quest level %d   -   next growth at %d[/size]" % (
                 cols[k], k, a[k], round(a[k] * 100.0 / tot), attr_tier(a[k]), tier_points(attr_tier(a[k]) + 1))
             for k in CATS)
-        self.extra_text = "Streak: %d days   |   Pending punishments: %d\nBuild 2.1 (%s)" % (d["streak"], len(d["punishments"]), updater.code_label())
+        self.extra_text = "Streak: %d days   |   Pending punishments: %d\nBuild 2.3 (%s)" % (d["streak"], len(d["punishments"]), updater.code_label())
         self.log_text = ""
         self.build_quests()
         self.build_shop()
@@ -1230,6 +1322,11 @@ class SoloSystemApp(App):
             self._report_week = week_id()
             self.notify("[SYSTEM] Weekly report", "Your Weekly System Report is ready.")
             self.dialog("[ WEEKLY SYSTEM REPORT ]", "Your weekly report is ready.", [("OPEN REPORT", lambda v: self.open_report()), ("LATER", lambda v: None)], size=(0.9, 0.35))
+        kind = self.g.assessment_due()
+        if kind and not self._assess_shown:
+            self._assess_shown = True
+            self.g.mark_assess_prompted()
+            self.assess_prompt(kind)
         due = self.g.due_todos()
         if due:
             self.refresh()
@@ -1590,6 +1687,7 @@ class SoloSystemApp(App):
 
         def go(mins):
             self.g.start_focus(mins, kind, ref, label)
+            self.timer_notification(True)
             self.refresh()
             self.open_focus_timer()
 
@@ -1632,6 +1730,103 @@ class SoloSystemApp(App):
             self.focus_complete()
             return False
 
+    def banner_tick(self, dt):
+        """The coloured bars at the top of every screen: the focus countdown and a running emergency quest."""
+        g = getattr(self, "g", None)
+        if g is None:
+            return
+        left = g.focus_left()
+        if left is None:
+            self.focus_text = ""
+        elif left <= 0:
+            self.focus_text = ""
+            self.focus_complete()
+        else:
+            s = int(left)
+            self.focus_text = "FOCUS  %02d:%02d   %s   (tap to open)" % (s // 60, s % 60, g.d["focus"].get("label") or "")
+        e = g.d.get("emergency")
+        if e and e["expires"] > time.time():
+            s = int(e["expires"] - time.time())
+            self.emg_text = "EMERGENCY  %02d:%02d   %s" % (s // 60, s % 60, e["name"].replace("EMERGENCY: ", ""))
+        else:
+            self.emg_text = ""
+
+    def timer_notification(self, on):
+        """An ongoing notification that counts down by itself, so you see the timer outside the app too."""
+        try:
+            if on and self.g.d.get("focus"):
+                f = self.g.d["focus"]
+                notifier.show_timer("[SYSTEM] Focus: %s" % (f.get("label") or "session"), "Counting down. Tap to open the app.", f["end"])
+            else:
+                notifier.clear_timer()
+        except Exception:
+            pass
+
+    # ---------- system assessment ----------
+    def assess_prompt(self, kind):
+        text = ("SYSTEM ASSESSMENT\nAnswer %d quick questions so the System can set your quests at the right difficulty.\nYour answers stay on your phone." % len(ASSESS)
+                if kind == "first" else "A month has passed.\nRe-assess so your quests match how strong you are now?")
+
+        def never(v):
+            self.g.d["assess_never"] = True
+            self.g.save()
+        self.dialog("[ SYSTEM ]", text, [("START", lambda v: self.assess_ask(0, {})), ("LATER", lambda v: None), ("NO THANKS", never)], size=(0.92, 0.5))
+
+    def assess_ask(self, i, answers):
+        if i >= len(ASSESS):
+            self.assess_review(answers)
+            return
+        key, question, opts = ASSESS[i]
+        buttons = [(label, (lambda v, idx=idx: self.assess_ask(i + 1, dict(answers, **{key: idx})))) for idx, (label, val) in enumerate(opts)]
+        buttons.append(("BACK", lambda v: self.assess_ask(i - 1, answers) if i > 0 else None))
+        self.dialog("[ ASSESSMENT %d / %d ]" % (i + 1, len(ASSESS)), question, buttons, size=(0.94, min(0.92, 0.3 + 0.085 * len(buttons))))
+
+    def assess_review(self, answers):
+        text = "Your starting quests:\n" + "\n".join(self.g.assess_lines(answers))
+        self.dialog("[ ASSESSMENT RESULT ]", text, [("APPLY", lambda v: self.assess_apply(answers)), ("REDO", lambda v: self.assess_ask(0, {})), ("CANCEL", lambda v: None)],
+                    size=(0.94, 0.82))
+
+    def assess_apply(self, answers):
+        lines = self.g.apply_assessment(answers)
+        self.refresh()
+        self.play("quest")
+        self.popup("[ ASSESSMENT ]", "Your quests are calibrated.\n" + "\n".join(lines[:4]))
+
+    def popup_alerts_dialog(self):
+        allowed = None
+        try:
+            import overlay
+            allowed = overlay.can_draw()
+        except Exception:
+            pass
+        on = self.g.d.get("popup_alerts", True)
+        state = "NOT allowed yet" if allowed is False else "allowed" if allowed else "unknown (needs the newest APK)"
+        self.dialog("[ POP-UP ALERTS ]", "System-style windows over other apps,\nso alerts appear without opening the app.\nPermission: %s\nSwitch: %s" % (state, "ON" if on else "OFF"),
+                    [("ALLOW IN SETTINGS", lambda v: self._overlay_settings()), ("TEST POP-UP", lambda v: self._test_overlay()),
+                     ("TURN %s" % ("OFF" if on else "ON"), lambda v: self._toggle_popups()), ("BACK", lambda v: None)], size=(0.92, 0.72))
+
+    def _overlay_settings(self):
+        try:
+            import overlay
+            overlay.open_settings()
+        except Exception as e:
+            self.popup("[ POP-UP ALERTS ]", "Could not open Settings: %s\nIt needs the newest APK." % e)
+
+    def _test_overlay(self):
+        try:
+            import overlay
+            if overlay.can_draw() is False:
+                self.popup("[ POP-UP ALERTS ]", "Not allowed yet.\nTap ALLOW IN SETTINGS and switch on\n\"Display over other apps\".")
+                return
+            overlay.show("[SYSTEM] Test", "If you can read this, pop-up alerts work.\nPress the home button and test again to see it over other apps.", (("OK", None),), 20)
+        except Exception as e:
+            self.popup("[ POP-UP ALERTS ]", "Could not show the pop-up: %s" % e)
+
+    def _toggle_popups(self):
+        self.g.d["popup_alerts"] = not self.g.d.get("popup_alerts", True)
+        self.g.save()
+        self.popup("[ POP-UP ALERTS ]", "Pop-up alerts are now %s." % ("ON" if self.g.d["popup_alerts"] else "OFF"))
+
     def focus_hide(self):
         Clock.unschedule(self.focus_tick)
         self.focus_pop.dismiss()
@@ -1640,6 +1835,7 @@ class SoloSystemApp(App):
         Clock.unschedule(self.focus_tick)
         self.focus_pop.dismiss()
         self.g.cancel_focus()
+        self.timer_notification(False)
         self.refresh()
 
     def focus_complete(self):
@@ -1649,6 +1845,7 @@ class SoloSystemApp(App):
         except Exception:
             pass
         mins, msgs = self.g.finish_focus()
+        self.timer_notification(False)
         self.refresh()
         if mins:
             self.play("chime")
@@ -1666,6 +1863,9 @@ class SoloSystemApp(App):
 
     def page_flex(self, box):
         d = self.g.d
+        box.add_widget(self.header("SYSTEM ASSESSMENT"))
+        p = d.get("profile")
+        box.add_widget(self.mkbtn("Calibrate your quests to you\n%s   (tap to %s)" % (("last done " + p["date"]) if p else "not done yet", "redo" if p else "start"), lambda w: self.assess_ask(0, {})))
         box.add_widget(self.header("REST DAYS"))
         days = ", ".join(DAY_NAMES[i].upper() for i in d["rest_days"]) or "none"
         box.add_widget(self.mkbtn("Rest days: %s\nno quests, no penalties, streak kept   (tap to change)" % days, lambda w: self.rest_days_dialog()))
@@ -1674,6 +1874,8 @@ class SoloSystemApp(App):
         box.add_widget(self.header("EMERGENCY QUESTS"))
         box.add_widget(self.mkbtn("Surprise quests: %s\nabout one every other day, with a 1 hour limit   (tap to switch)" % ("ON" if d.get("emg_on", True) else "OFF"),
                                   lambda w: self.toggle_emergency()))
+        box.add_widget(self.header("POP-UP ALERTS"))
+        box.add_widget(self.mkbtn("System-style pop-ups over other apps\nso alerts appear without opening the app   (tap to set up)", lambda w: self.popup_alerts_dialog()))
         box.add_widget(self.header("WEEKLY QUEST TEMPLATES  (Monday to Sunday)"))
         for t in d["wtemplates"]:
             box.add_widget(self.task_row("%s\n%g %s a week   (+%d EXP)" % (t["name"], t["target"], t["unit"], t["reward"]), lambda: None,
@@ -2261,7 +2463,7 @@ class SoloSystemApp(App):
         try:
             import camera_pose
         except ImportError:
-            self.popup("[ CAMERA ]", "The camera files are not in this app yet.\nUpload the Build 1.9 files to GitHub, run Build APK with the\n\"camera\" box ticked, and install that APK.")
+            self.popup("[ CAMERA ]", "The camera files are not in this app yet.\nUpload the newest files to GitHub, run Build APK with the\n\"camera\" box ticked, and install that APK.")
             return
         if reps is None or not camera_pose.available():
             self.popup("[ CAMERA ]", "This APK has no camera library yet.\nRun Build APK with the \"camera\" box ticked and install it.\n(ADMIN > CAMERA CHECK shows what is missing.)")
