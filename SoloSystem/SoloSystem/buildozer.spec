@@ -19,6 +19,10 @@ android.ndk = 25b
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 p4a.branch = v2024.01.21
+# Google ML Kit pose detection (camera rep counter). Needs AndroidX and Java 8.
+android.enable_androidx = True
+android.gradle_dependencies = com.google.mlkit:pose-detection:18.0.0-beta4
+android.add_compile_options = sourceCompatibility = JavaVersion.VERSION_1_8, targetCompatibility = JavaVersion.VERSION_1_8
 
 [buildozer]
 log_level = 2

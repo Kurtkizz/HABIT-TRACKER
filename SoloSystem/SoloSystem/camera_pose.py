@@ -10,12 +10,19 @@ LANDMARKS = {
 }
 
 
+_why = ""
+
+
 def available():
+    global _why
     try:
         from jnius import autoclass
         autoclass("com.google.mlkit.vision.pose.PoseDetection")
+        autoclass("com.google.mlkit.vision.pose.defaults.PoseDetectorOptions")
+        _why = ""
         return True
-    except Exception:
+    except Exception as e:
+        _why = str(e)[:120]
         return False
 
 
@@ -26,7 +33,10 @@ def diagnose():
         from jnius import autoclass
     except Exception:
         return lines + ["Android bridge: not available (are you on a computer?)"]
-    lines.append("ML Kit pose library: " + ("found" if available() else "MISSING - build the APK with the camera option"))
+    ok = available()
+    lines.append("ML Kit pose library: " + ("found" if ok else "MISSING - install an APK built with ML Kit (see README)"))
+    if not ok and _why:
+        lines.append("Reason: " + _why)
     try:
         lines.append("Cameras on this phone: %d" % autoclass("android.hardware.Camera").getNumberOfCameras())
     except Exception as e:
