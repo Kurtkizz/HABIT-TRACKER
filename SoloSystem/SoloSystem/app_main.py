@@ -26,7 +26,7 @@ from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import FadeTransition, Screen
 from kivy.uix.textinput import TextInput
 
-from engine import Game, attr_tier, tier_points, DAY_NAMES, parse_days, week_id, mastery_rank, due_from, hours_text, today_str, tomorrow_str, CATS, norm_cat, SHOP, TITLES, hp_max, rank_for, exp_needed, log_line, days_text, habits_to_text, text_to_habits, quests_to_text, text_to_quests
+from engine import Game, ASSESS, attr_tier, tier_points, DAY_NAMES, parse_days, week_id, mastery_rank, due_from, hours_text, today_str, tomorrow_str, CATS, norm_cat, SHOP, TITLES, hp_max, rank_for, exp_needed, log_line, days_text, habits_to_text, text_to_habits, quests_to_text, text_to_quests
 
 import loader
 import updater
@@ -1116,6 +1116,7 @@ class SoloSystemApp(App):
         self.popup("[ ADMIN ]", "All themes are now %s (for testing)." % ("UNLOCKED" if self.g.d["unlock_themes"] else "tied to your rank again"))
 
     _report_week = ""
+    _assess_shown = False
 
     def vibrate(self, ms=400):
         try:
@@ -1158,7 +1159,7 @@ class SoloSystemApp(App):
             "[color=%s]%s Attributes[/color]\n[size=28sp][b]%d[/b][/size]   (%d%%)\n[size=12sp]quest level %d   -   next growth at %d[/size]" % (
                 cols[k], k, a[k], round(a[k] * 100.0 / tot), attr_tier(a[k]), tier_points(attr_tier(a[k]) + 1))
             for k in CATS)
-        self.extra_text = "Streak: %d days   |   Pending punishments: %d\nBuild 2.1 (%s)" % (d["streak"], len(d["punishments"]), updater.code_label())
+        self.extra_text = "Streak: %d days   |   Pending punishments: %d\nBuild 2.3 (%s)" % (d["streak"], len(d["punishments"]), updater.code_label())
         self.log_text = ""
         self.build_quests()
         self.build_shop()
@@ -1321,6 +1322,11 @@ class SoloSystemApp(App):
             self._report_week = week_id()
             self.notify("[SYSTEM] Weekly report", "Your Weekly System Report is ready.")
             self.dialog("[ WEEKLY SYSTEM REPORT ]", "Your weekly report is ready.", [("OPEN REPORT", lambda v: self.open_report()), ("LATER", lambda v: None)], size=(0.9, 0.35))
+        kind = self.g.assessment_due()
+        if kind and not self._assess_shown:
+            self._assess_shown = True
+            self.g.mark_assess_prompted()
+            self.assess_prompt(kind)
         due = self.g.due_todos()
         if due:
             self.refresh()
@@ -1756,6 +1762,36 @@ class SoloSystemApp(App):
         except Exception:
             pass
 
+    # ---------- system assessment ----------
+    def assess_prompt(self, kind):
+        text = ("SYSTEM ASSESSMENT\nAnswer %d quick questions so the System can set your quests at the right difficulty.\nYour answers stay on your phone." % len(ASSESS)
+                if kind == "first" else "A month has passed.\nRe-assess so your quests match how strong you are now?")
+
+        def never(v):
+            self.g.d["assess_never"] = True
+            self.g.save()
+        self.dialog("[ SYSTEM ]", text, [("START", lambda v: self.assess_ask(0, {})), ("LATER", lambda v: None), ("NO THANKS", never)], size=(0.92, 0.5))
+
+    def assess_ask(self, i, answers):
+        if i >= len(ASSESS):
+            self.assess_review(answers)
+            return
+        key, question, opts = ASSESS[i]
+        buttons = [(label, (lambda v, idx=idx: self.assess_ask(i + 1, dict(answers, **{key: idx})))) for idx, (label, val) in enumerate(opts)]
+        buttons.append(("BACK", lambda v: self.assess_ask(i - 1, answers) if i > 0 else None))
+        self.dialog("[ ASSESSMENT %d / %d ]" % (i + 1, len(ASSESS)), question, buttons, size=(0.94, min(0.92, 0.3 + 0.085 * len(buttons))))
+
+    def assess_review(self, answers):
+        text = "Your starting quests:\n" + "\n".join(self.g.assess_lines(answers))
+        self.dialog("[ ASSESSMENT RESULT ]", text, [("APPLY", lambda v: self.assess_apply(answers)), ("REDO", lambda v: self.assess_ask(0, {})), ("CANCEL", lambda v: None)],
+                    size=(0.94, 0.82))
+
+    def assess_apply(self, answers):
+        lines = self.g.apply_assessment(answers)
+        self.refresh()
+        self.play("quest")
+        self.popup("[ ASSESSMENT ]", "Your quests are calibrated.\n" + "\n".join(lines[:4]))
+
     def popup_alerts_dialog(self):
         allowed = None
         try:
@@ -1827,6 +1863,9 @@ class SoloSystemApp(App):
 
     def page_flex(self, box):
         d = self.g.d
+        box.add_widget(self.header("SYSTEM ASSESSMENT"))
+        p = d.get("profile")
+        box.add_widget(self.mkbtn("Calibrate your quests to you\n%s   (tap to %s)" % (("last done " + p["date"]) if p else "not done yet", "redo" if p else "start"), lambda w: self.assess_ask(0, {})))
         box.add_widget(self.header("REST DAYS"))
         days = ", ".join(DAY_NAMES[i].upper() for i in d["rest_days"]) or "none"
         box.add_widget(self.mkbtn("Rest days: %s\nno quests, no penalties, streak kept   (tap to change)" % days, lambda w: self.rest_days_dialog()))

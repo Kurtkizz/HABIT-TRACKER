@@ -173,6 +173,51 @@ EMERGENCY_POOL = [
 THEME_RANK = {"System": 0, "Shadow": 1, "Monarch": 5}
 DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
+# The System Assessment: (key, question, [(answer, value), ...]). The answers stay on the phone, inside the save.
+ASSESS = [
+    ("age", "Your age group?", [("Under 16", 0.8), ("16 - 25", 1.0), ("26 - 40", 1.0), ("41 - 55", 0.85), ("56 or older", 0.7), ("Prefer not to say", 1.0)]),
+    ("limits", "Any physical limitation or injury?", [("None", 1.0), ("Mild (some exercises hurt)", 0.8), ("Significant", 0.6)]),
+    ("pushups", "How many push-ups can you do in one go?", [("None yet", 10), ("1 - 5", 15), ("6 - 15", 30), ("16 - 30", 50), ("31 or more", 80)]),
+    ("situps", "How many sit-ups can you do in one go?", [("None yet", 10), ("1 - 10", 20), ("11 - 25", 35), ("26 - 40", 50), ("41 or more", 80)]),
+    ("squats", "How many squats can you do in one go?", [("None yet", 15), ("1 - 10", 25), ("11 - 25", 40), ("26 - 40", 60), ("41 or more", 100)]),
+    ("run", "How far can you jog without stopping?", [("Under 500 m", 1), ("500 m - 1 km", 2), ("1 - 3 km", 3), ("3 - 5 km", 4), ("5 km or more", 6)]),
+    ("read", "How many pages do you read on a normal day?", [("None", 5), ("1 - 10", 10), ("11 - 30", 20), ("More than 30", 30)]),
+    ("study", "How long can you focus on one task without getting distracted?", [("Under 10 minutes", 15), ("10 - 25 minutes", 25), ("25 - 45 minutes", 40), ("Over 45 minutes", 60)]),
+    ("meditate", "Your experience with meditation?", [("Never tried", 5), ("Tried it a few times", 10), ("Sometimes", 15), ("Regularly", 25)]),
+    ("time", "How much time can you give these quests each day?", [("About 30 minutes", 0.7), ("About 1 hour", 1.0), ("2 hours or more", 1.2)]),
+    ("goal", "Which area matters most to you right now?", [("Physical", "Physical"), ("Mental", "Mental"), ("Spiritual", "Spiritual"), ("Balanced", "")]),
+    ("intensity", "How hard should the System push you?", [("Gentle", 0.8), ("Normal", 1.0), ("Hard", 1.25), ("Extreme", 1.5)]),
+]
+
+
+def baselines(answers):
+    """From the answers (question key -> index of the chosen answer) to the starting quests:
+    {"daily": {quest: (target, growth per tier)}, "weekly": {quest: (target, growth)}}"""
+    def v(key):
+        opts = next(o for k, q, o in ASSESS if k == key)
+        return opts[min(max(answers.get(key, 1), 0), len(opts) - 1)][1]
+    goal, inten = v("goal"), v("intensity")
+    bias = lambda cat: 1.1 if goal == cat else 1.0
+    phys = v("age") * v("limits") * inten * bias("Physical")
+    ment = inten * v("time") * bias("Mental")
+    spir = inten * v("time") * bias("Spiritual")
+    grow = lambda step, cat: step * (1.5 if goal == cat else 1.0)  # the area you care about grows faster
+    out = {}
+    for name, key in (("Push-ups", "pushups"), ("Sit-ups", "situps"), ("Squats", "squats")):
+        t = max(10, int(round(v(key) * phys / 5.0)) * 5)
+        out[name] = (t, max(1, int(round(grow(max(1, round(t * 0.1)), "Physical")))))
+    run = max(1.0, round(v("run") * phys * 2) / 2.0)
+    out["Run"] = (run, max(0.25, round(grow(run * 0.15, "Physical") * 4) / 4.0))
+    pages = max(3, int(round(v("read") * ment)))
+    out["Read"] = (pages, max(1, int(round(grow(max(1, round(pages * 0.15)), "Mental")))))
+    mins = max(10, int(round(v("study") * ment / 5.0)) * 5)
+    out["Study"] = (mins, max(2, int(round(grow(max(2, round(mins * 0.15)), "Mental")))))
+    med = max(3, int(round(v("meditate") * spir)))
+    out["Meditate"] = (med, max(1, int(round(grow(max(1, round(med * 0.15)), "Spiritual")))))
+    weekly = {"Weekly distance": (max(1.0, round(run * 3.5 * 2) / 2.0), max(0.5, round(out["Run"][1] * 2 * 2) / 2.0)),
+              "Read this week": (pages * 7, out["Read"][1] * 5), "Meditate this week": (med * 7, out["Meditate"][1] * 5)}
+    return {"daily": out, "weekly": weekly}
+
 
 def haversine(lat1, lon1, lat2, lon2):
     """Distance in meters between two GPS points."""
@@ -333,7 +378,7 @@ class Game:
             "best_streak": 0, "counts": {"habits": 0, "quests": 0, "deaths": 0},
             "rest_days": [], "rest_cycle": False, "last_rest": "", "wtemplates": [dict(w) for w in DEFAULT_WEEKLY],
             "wquests": [], "week_id": "", "emg_on": True, "emergency": None, "emg_plan": {}, "focus": None,
-            "last_report": "", "theme": "System", "unlock_themes": False, "sound": True, "popup_alerts": True,
+            "profile": None, "assess_never": False, "assess_prompt": "", "last_report": "", "theme": "System", "unlock_themes": False, "sound": True, "popup_alerts": True,
         }
 
     def load(self, save=True):
@@ -1024,6 +1069,48 @@ class Game:
                 "quests": sum(h.get("quests", 0) for h in this), "perfect": perfect, "active": active, "focus": focus, "attrs": attrs,
                 "best_day": best_day, "best_exp": this[best_i].get("exp", 0), "weakest": weakest, "strongest": strongest,
                 "grade": grade, "tips": tips[:5]}
+
+    # ---- system assessment ----
+    def assessment_due(self):
+        """'first' (never done), 'recheck' (30 days old) or None. Each day it is only offered once."""
+        d = self.d
+        if d.get("assess_never") or d.get("assess_prompt") == today_str():
+            return None
+        p = d.get("profile")
+        if not p:
+            return "first"
+        age = (datetime.date.today() - datetime.date.fromisoformat(p["date"])).days
+        return "recheck" if age >= 30 else None
+
+    def mark_assess_prompted(self):
+        self.d["assess_prompt"] = today_str()
+        self.save()
+
+    def assess_lines(self, answers):
+        b = baselines(answers)
+        lines = ["%s: %g%s   (+%g per tier)" % (n, t, " km" if n == "Run" else "", s) for n, (t, s) in b["daily"].items()]
+        if answers.get("limits", 0) == 2:
+            lines.append("You have a significant limitation: please check with a doctor before exercising. The System lowered the physical quests.")
+        return lines
+
+    def apply_assessment(self, answers):
+        b = baselines(answers)
+        for key, table in (("templates", b["daily"]), ("wtemplates", b["weekly"])):
+            for t in self.d.get(key, []):
+                if t["name"] in table:
+                    t["target"], t["step"] = table[t["name"]]
+        for key, tkey, table in (("quests", "templates", b["daily"]), ("wquests", "wtemplates", b["weekly"])):
+            by = {t["name"]: t for t in self.d.get(tkey, [])}
+            for q in self.d.get(key, []):  # quests that are not finished yet follow the new targets
+                t = by.get(q["name"])
+                if t and q["name"] in table and not q["done"] and not q.get("trial"):
+                    q["step"] = t["step"]
+                    q["target"] = self.make_quest(t)["target"]
+                    q["progress"] = min(q.get("progress", 0), q["target"])
+        self.d["profile"] = {"answers": dict(answers), "date": today_str()}
+        self.d["assess_never"] = False
+        self.save()
+        return self.assess_lines(answers)
 
     # ---- themes ----
     def unlocked_themes(self):
