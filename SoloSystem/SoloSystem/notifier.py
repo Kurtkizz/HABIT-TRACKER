@@ -153,3 +153,27 @@ def open_settings():
     i.putExtra(settings.EXTRA_APP_PACKAGE, ctx.getPackageName())
     i.addFlags(intent_cls.FLAG_ACTIVITY_NEW_TASK)
     ctx.startActivity(i)
+
+
+def save_to_downloads(filename, text):
+    """Writes a text file into the phone's public Downloads folder (Android 10+), so it survives uninstalling the app.
+    Returns True when it was saved."""
+    from jnius import autoclass
+    ctx = _context()
+    if autoclass("android.os.Build$VERSION").SDK_INT < 29:
+        return False
+    String = autoclass("java.lang.String")
+    values = autoclass("android.content.ContentValues")()
+    values.put("_display_name", String(filename))
+    values.put("mime_type", String("text/plain"))
+    values.put("relative_path", String("Download"))
+    resolver = ctx.getContentResolver()
+    uri = resolver.insert(autoclass("android.provider.MediaStore$Downloads").EXTERNAL_CONTENT_URI, values)
+    if uri is None:
+        return False
+    out = resolver.openOutputStream(uri)
+    try:
+        out.write(String(text).getBytes("UTF-8"))
+    finally:
+        out.close()
+    return True

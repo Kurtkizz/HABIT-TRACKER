@@ -635,6 +635,11 @@ KV = """
                 height: dp(48)
                 on_release: app.restore_backup()
             SB:
+                text: 'AUTO-BACKUPS'
+                size_hint_y: None
+                height: dp(48)
+                on_release: app.auto_backups_dialog()
+            SB:
                 text: 'TOGGLE QUEST GROWTH'
                 size_hint_y: None
                 height: dp(48)
@@ -852,6 +857,8 @@ class SoloSystemApp(App):
         Clock.schedule_once(lambda dt: loader.confirm(), 2)
         Clock.schedule_once(lambda dt: self.check_active_run(), 3)
         Clock.schedule_once(lambda dt: self.check_update_crash(), 4)
+        Clock.schedule_once(lambda dt: self.auto_backup(), 8)
+        Clock.schedule_interval(lambda dt: self.auto_backup(), 3600)
         Clock.schedule_once(lambda dt: self.check_updates(auto=True), 4)
         Clock.schedule_interval(lambda dt: self.update_timer(), 1)
         Clock.schedule_interval(lambda dt: self.check_cycle(), 30)
@@ -2144,6 +2151,76 @@ class SoloSystemApp(App):
         self.refresh()
         self.popup("[ RESTORE ]", "Backup restored.")
 
+    # ---------- automatic backups ----------
+    BACKUP_KEEP = 10  # newest copies kept inside the app
+
+    def backup_dir(self):
+        d = os.path.join(self.user_data_dir, "backups")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def backup_files(self):
+        """Newest first: [(path, 'YYYYMMDD-HHMM'), ...]"""
+        try:
+            names = sorted((n for n in os.listdir(self.backup_dir()) if n.startswith("system-") and n.endswith(".txt")), reverse=True)
+        except Exception:
+            return []
+        return [(os.path.join(self.backup_dir(), n), n[7:-4]) for n in names]
+
+    def auto_backup(self):
+        """At most one copy per day, and only when something changed. Also one copy a week in the Downloads folder."""
+        try:
+            files = self.backup_files()
+            stamp = time.strftime("%Y%m%d-%H%M")
+            text = self.g.export_text()
+            newest = files[0] if files else None
+            if newest is None or newest[1][:8] != stamp[:8]:
+                same = False
+                if newest is not None:
+                    with open(newest[0]) as f:
+                        same = f.read() == text
+                if not same:
+                    path = os.path.join(self.backup_dir(), "system-%s.txt" % stamp)
+                    with open(path + ".tmp", "w") as f:
+                        f.write(text)
+                    os.replace(path + ".tmp", path)
+                    for old, _ in self.backup_files()[self.BACKUP_KEEP:]:
+                        os.remove(old)
+            week = week_id(__import__("datetime").date.today())
+            marker = os.path.join(self.backup_dir(), "downloads_week.txt")
+            done = ""
+            if os.path.exists(marker):
+                with open(marker) as f:
+                    done = f.read().strip()
+            if done != week and notifier is not None:
+                if notifier.save_to_downloads("TheSystem-backup-%s.txt" % week, text):
+                    with open(marker, "w") as f:
+                        f.write(week)
+        except Exception:
+            pass
+
+    def auto_backups_dialog(self):
+        files = self.backup_files()
+        if not files:
+            self.popup("[ AUTO-BACKUPS ]", "No automatic backup yet.\nThe first one is made a few seconds after the app opens.")
+            return
+        def fmt(stamp):
+            return "%s-%s-%s  %s:%s" % (stamp[:4], stamp[4:6], stamp[6:8], stamp[9:11], stamp[11:13])
+        buttons = [("RESTORE  " + fmt(st), lambda v, p=path: self.confirm_auto_restore(p)) for path, st in files[:4]]
+        buttons.append(("BACK", lambda v: None))
+        self.dialog("[ AUTO-BACKUPS ]", "A copy is saved once a day inside the app,\nand once a week to your Downloads folder\n(that one survives uninstalling).\nPick a copy to restore:",
+                    buttons, size=(0.92, 0.85))
+
+    def confirm_auto_restore(self, path):
+        def go(v):
+            try:
+                with open(path) as f:
+                    self.do_restore(f.read())
+            except Exception as e:
+                self.popup("[ RESTORE ]", "Could not read that backup: %s" % e)
+        self.dialog("[ RESTORE ]", "This replaces ALL current progress with that copy.\nContinue?",
+                    [("YES, RESTORE", go), ("BACK", lambda v: self.auto_backups_dialog())], size=(0.9, 0.45))
+
     def toggle_scaling(self):
         self.g.d["scale_quests"] = not self.g.d.get("scale_quests", True)
         self.g.save()
@@ -2478,6 +2555,7 @@ class SoloSystemApp(App):
     def _go_camera(self, kind, front=True):
         import camera_pose
         self.reps_kind, self.reps = kind, reps.RepCounter(kind)
+        self._fb_last = self.reps.last_rep
         self.cam = camera_pose.PoseCamera(self.on_landmarks, front=front)
         try:
             self.cam.start()
@@ -2504,7 +2582,17 @@ class SoloSystemApp(App):
         Clock.schedule_interval(self.cam_tick, 0.3)
 
     def on_landmarks(self, lm):  # called from the camera thread
-        self.reps.update(lm, time.time())
+        r = self.reps
+        r.update(lm, time.time())
+        if r.last_rep != getattr(self, "_fb_last", r.last_rep):  # a real rep was just counted (the +1 button does not count)
+            self._fb_last = r.last_rep
+            n = r.count
+            Clock.schedule_once(lambda dt: self.rep_feedback(n), 0)
+
+    def rep_feedback(self, n):
+        """A short buzz and a ding for every rep, and a chime on every 10th."""
+        self.vibrate(60 if n % 10 else 250)
+        self.play("chime" if n % 10 == 0 else "ding")
 
     def cam_tick(self, dt):
         if getattr(self, "cam", None) is None:
