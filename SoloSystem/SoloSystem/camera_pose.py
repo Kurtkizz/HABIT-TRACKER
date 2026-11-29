@@ -2,6 +2,7 @@
 Needs the app built with the 'camera' option (adds the ML Kit library). Everything is imported lazily so the
 app still starts when the library is missing."""
 import time
+from array import array
 
 LANDMARKS = {
     "l_shoulder": "LEFT_SHOULDER", "r_shoulder": "RIGHT_SHOULDER", "l_elbow": "LEFT_ELBOW", "r_elbow": "RIGHT_ELBOW",
@@ -99,6 +100,12 @@ class PoseCamera:
         self.frames = 0
         self.poses = 0
         self.error = ""
+        self.rotation = 0
+        self.w = self.h = 0
+        self.frame = None        # latest picture for the on-screen preview: (grey bytes, width, height)
+        self.last_view = 0.0
+        self.landmarks = {}      # latest body points seen: {name: (x, y, likelihood)}
+        self.lm_time = 0.0
 
     def start(self):
         """Raises RuntimeError('<step>: <error>') so the screen can say which step failed."""
@@ -152,8 +159,23 @@ class PoseCamera:
         self.cam.setPreviewTexture(self._texture)
         self.cam.setPreviewCallback(self._preview)
 
+    def _grab_view(self, data, now):
+        """Keeps the brightness part (first w*h bytes) of the NV21 picture so the app can show a live preview."""
+        try:
+            n = self.w * self.h
+            if isinstance(data, (bytes, bytearray)):
+                grey = bytes(data[:n])
+            else:  # pyjnius gave a list of signed numbers
+                grey = array("b", data[:n]).tobytes()
+            self.frame = (grey, self.w, self.h)
+            self.last_view = now
+        except Exception:
+            pass
+
     def _on_frame(self, data):
         now = time.time()
+        if now - self.last_view >= 0.1:
+            self._grab_view(data, now)
         if self.busy or now - self.last < 0.1:
             return
         self.busy, self.last = True, now
@@ -178,6 +200,7 @@ class PoseCamera:
                     found[name] = (p.x, p.y, lm.getInFrameLikelihood())
             if found:
                 self.poses += 1
+            self.landmarks, self.lm_time = found, time.time()
             self.on_landmarks(found)
         except Exception as e:
             self.error = str(e)

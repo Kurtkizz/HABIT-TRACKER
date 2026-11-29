@@ -12,7 +12,8 @@ from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
 from kivy.animation import Animation
 from kivy.base import ExceptionHandler, ExceptionManager
-from kivy.graphics import Color, Rectangle
+from kivy.graphics import Color, Rectangle, Line, Ellipse
+from kivy.graphics.texture import Texture
 from kivy.uix.widget import Widget
 from kivy.utils import escape_markup
 from kivy.core.window import Window
@@ -86,6 +87,109 @@ def make_wav(path, notes, vol=0.45, rate=22050):
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(bytes(frames))
+
+
+class CamView(Widget):
+    """The live camera picture (grey) with the detected body drawn on top. Green = seen clearly, red = unsure."""
+    BONES = (("l_shoulder", "r_shoulder"), ("l_shoulder", "l_elbow"), ("l_elbow", "l_wrist"), ("r_shoulder", "r_elbow"),
+             ("r_elbow", "r_wrist"), ("l_shoulder", "l_hip"), ("r_shoulder", "r_hip"), ("l_hip", "r_hip"),
+             ("l_hip", "l_knee"), ("l_knee", "l_ankle"), ("r_hip", "r_knee"), ("r_knee", "r_ankle"))
+    GROUPS = (("shoulders", ("l_shoulder", "r_shoulder")), ("elbows", ("l_elbow", "r_elbow")), ("wrists", ("l_wrist", "r_wrist")),
+              ("hips", ("l_hip", "r_hip")), ("knees", ("l_knee", "r_knee")), ("ankles", ("l_ankle", "r_ankle")))
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.tex = None
+        self.frame_id = None
+        self.up = (3, 4)  # size of the upright picture
+        self.box = (0, 0, 0, 0)
+        with self.canvas.before:
+            Color(0, 0, 0, 1)
+            self.bg = Rectangle()
+        with self.canvas:
+            Color(1, 1, 1, 1)
+            self.pic = Rectangle(size=(0, 0))
+        self.bind(pos=self.relayout, size=self.relayout)
+
+    @staticmethod
+    def coords(rot, mirror):
+        """Texture corners (bottom-left, bottom-right, top-right, top-left) that turn the sensor picture upright."""
+        out = []
+        for X, Y in ((0, 1), (1, 1), (1, 0), (0, 0)):
+            if mirror:
+                X = 1 - X
+            if rot == 90:
+                u, v = Y, 1 - X
+            elif rot == 180:
+                u, v = 1 - X, 1 - Y
+            elif rot == 270:
+                u, v = 1 - Y, X
+            else:
+                u, v = X, Y
+            out += [u, v]
+        return out
+
+    def relayout(self, *a):
+        self.bg.pos, self.bg.size = self.pos, self.size
+        uw, uh = self.up
+        s = min(self.width / uw, self.height / uh)
+        rw, rh = uw * s, uh * s
+        self.box = (self.x + (self.width - rw) / 2, self.y + (self.height - rh) / 2, rw, rh)
+        self.pic.pos = self.box[:2]
+        self.pic.size = (rw, rh) if self.tex is not None else (0, 0)
+
+    def point(self, cam, p):
+        """(screen x, screen y, clearly inside the picture) for one body point."""
+        uw, uh = self.up
+        X, Y = p[0] / uw, p[1] / uh
+        ok = p[2] >= 0.5 and 0 <= X <= 1 and 0 <= Y <= 1
+        if cam.front:
+            X = 1 - X
+        x0, y0, rw, rh = self.box
+        return x0 + X * rw, y0 + (1 - Y) * rh, ok
+
+    def current(self, cam):
+        return getattr(cam, "landmarks", {}) if time.time() - getattr(cam, "lm_time", 0.0) < 1.0 else {}
+
+    def check(self, cam):
+        """(text, whole_body_ok) for the line under the picture."""
+        lm = self.current(cam)
+        if not lm:
+            return "[color=ff6666]No body found yet[/color]", False
+        seen = lambda names: any(n in lm and self.point(cam, lm[n])[2] for n in names)
+        missing = [label for label, names in self.GROUPS if not seen(names)]
+        if missing:
+            return "[color=ffcc44]Not seen: %s - move the phone back[/color]" % ", ".join(missing), False
+        return "[color=66ff99]Whole body in view - good[/color]", True
+
+    def update(self, cam):
+        fr = getattr(cam, "frame", None)
+        if fr is None:
+            return
+        grey, w, h = fr
+        if self.tex is None or tuple(self.tex.size) != (w, h):
+            self.tex = Texture.create(size=(w, h), colorfmt="luminance")
+            self.pic.texture = self.tex
+        if fr is not self.frame_id:
+            self.frame_id = fr
+            self.tex.blit_buffer(grey, colorfmt="luminance", bufferfmt="ubyte")
+        rot = getattr(cam, "rotation", 0) % 360
+        self.up = (h, w) if rot in (90, 270) else (w, h)
+        self.relayout()
+        self.pic.tex_coords = self.coords(rot, cam.front)  # front camera is shown like a mirror
+        lm = self.current(cam)
+        self.canvas.after.clear()
+        with self.canvas.after:
+            for a, b in self.BONES:
+                if a in lm and b in lm:
+                    pa, pb = self.point(cam, lm[a]), self.point(cam, lm[b])
+                    if pa[2] and pb[2]:
+                        Color(0.3, 1, 0.5, 1)
+                        Line(points=[pa[0], pa[1], pb[0], pb[1]], width=dp(2))
+            for name, p in lm.items():
+                x, y, ok = self.point(cam, p)
+                Color(*((0.3, 1, 0.5, 1) if ok else (1, 0.3, 0.3, 1)))
+                Ellipse(pos=(x - dp(4), y - dp(4)), size=(dp(8), dp(8)))
 
 
 class Bar(Widget):
@@ -2565,9 +2669,13 @@ class SoloSystemApp(App):
             return
         self.keep_awake(True)
         box = BoxLayout(orientation="vertical", spacing=dp(6), padding=dp(8))
-        self.cam_label = Label(text="Starting...", font_size="20sp", halign="center", color=T["lt"])
+        self.cam_view = CamView()
+        box.add_widget(self.cam_view)
+        self.cam_label = Label(text="Starting...", markup=True, font_size="15sp", halign="center", color=T["lt"],
+                               size_hint_y=None, height=dp(96))
+        self.cam_label.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
         box.add_widget(self.cam_label)
-        self.cam_pop = Popup(title="[ %s ]" % reps.NAMES[kind].upper(), content=box, size_hint=(0.94, 0.7), auto_dismiss=False,
+        self.cam_pop = Popup(title="[ %s ]" % reps.NAMES[kind].upper(), content=box, size_hint=(0.96, 0.95), auto_dismiss=False,
                              title_color=T["acc"], separator_color=T["acc"], background_color=T["pbg"])
         for names in ((("-1", lambda w: self.reps.adjust(-1)), ("+1", lambda w: self.reps.adjust(1)),
                        ("FLIP CAMERA", lambda w: self.flip_camera())),
@@ -2579,7 +2687,7 @@ class SoloSystemApp(App):
                 row.add_widget(b)
             box.add_widget(row)
         self.cam_pop.open()
-        Clock.schedule_interval(self.cam_tick, 0.3)
+        Clock.schedule_interval(self.cam_tick, 0.1)
 
     def on_landmarks(self, lm):  # called from the camera thread
         r = self.reps
@@ -2598,9 +2706,15 @@ class SoloSystemApp(App):
         if getattr(self, "cam", None) is None:
             return False
         r, c = self.reps, self.cam
+        try:
+            self.cam_view.update(c)
+            body = self.cam_view.check(c)[0]
+        except Exception as e:
+            body = "Preview error: %s" % escape_markup(str(e)[:60])
         ang = "-" if r.angle is None else "%d deg" % r.angle
-        self.cam_label.text = "%s: %d\n%s\nAngle: %s   Frames: %d   Seen: %d%s" % (
-            reps.NAMES[self.reps_kind], r.count, r.status, ang, c.frames, c.poses, ("\n" + c.error[:60]) if c.error else "")
+        self.cam_label.text = "[b][size=22sp]%s: %d[/size][/b]\n%s\n%s\nAngle: %s   Frames: %d   Seen: %d%s" % (
+            reps.NAMES[self.reps_kind], r.count, escape_markup(r.status), body, ang, c.frames, c.poses,
+            ("\n" + escape_markup(c.error[:60])) if c.error else "")
 
     def flip_camera(self):
         kind, front = self.reps_kind, not self.cam.front
